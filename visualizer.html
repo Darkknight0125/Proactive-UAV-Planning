@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Continuous Load Sensor Visualizer</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            background: #1e1e1e;
+            padding: 24px;
+            border-radius: 12px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            max-width: 800px;
+            width: 100%;
+        }
+        .upload-section {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            padding: 20px;
+            border: 2px dashed #444;
+            border-radius: 8px;
+            background: #181818;
+        }
+        input[type="file"] {
+            display: none;
+        }
+        .file-label {
+            background-color: #007bff;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background 0.2s;
+        }
+        .file-label:hover { background-color: #0056b3; }
+        
+        #app-content {
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            gap: 20px;
+        }
+        canvas {
+            background-color: #0a0a0a;
+            border: 1px solid #333;
+            border-radius: 8px;
+            width: 100%;
+            max-width: 600px;
+            aspect-ratio: 1 / 1;
+        }
+        .controls {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            max-width: 600px;
+            gap: 15px;
+        }
+        .control-row {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        label { font-size: 0.9rem; color: #aaa; }
+        input[type="range"] { width: 100%; cursor: pointer; }
+        button {
+            background-color: #28a745;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover { background-color: #218838; }
+        .stats {
+            display: flex;
+            justify-content: space-between;
+            width: 100%;
+            max-width: 600px;
+            font-size: 0.85rem;
+            color: #888;
+            border-top: 1px solid #333;
+            padding-top: 10px;
+        }
+        
+        /* New Legend Styles */
+        .legend-container {
+            width: 100%;
+            max-width: 600px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.8rem;
+            color: #aaa;
+        }
+        .gradient-bar {
+            flex-grow: 1;
+            height: 12px;
+            border-radius: 6px;
+            /* Blue -> Green -> Yellow -> Red */
+            background: linear-gradient(to right, hsl(240, 100%, 40%), hsl(120, 100%, 50%), hsl(60, 100%, 50%), hsl(0, 100%, 60%));
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h2>Continuous Load Sensor Visualizer</h2>
+        
+        <!-- File Uploader -->
+        <div class="upload-section" id="uploadSection">
+            <p>Select your generated <strong>visualizer_data.json</strong> file to begin.</p>
+            <label class="file-label">
+                Choose JSON File
+                <input type="file" id="fileInput" accept=".json">
+            </label>
+            <span id="fileName" style="color: #888; font-size: 0.85rem;">No file chosen</span>
+        </div>
+
+        <!-- Visualizer Content -->
+        <div id="app-content">
+            <canvas id="networkCanvas" width="800" height="800"></canvas>
+            
+            <!-- Intensity Legend -->
+            <div class="legend-container">
+                <span>0 Tasks</span>
+                <div class="gradient-bar"></div>
+                <span id="maxLegend">Max Tasks</span>
+            </div>
+            
+            <div class="controls">
+                <div class="control-row">
+                    <button id="playBtn">Play Animation</button>
+                    <label style="flex-grow: 1; text-align: right;">Time Step: <span id="timeVal" style="color: #fff; font-weight: bold;">0</span> / <span id="maxTime"></span></label>
+                </div>
+                <input type="range" id="timeSlider" min="0" value="0" step="1">
+            </div>
+
+            <div class="stats">
+                <span id="totalTasks">Total Tasks (Network): 0</span>
+                <span id="activeSensors">Active Sensors: 0</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- State Variables ---
+        let appData = null;
+        let timeStep = 0;
+        let isPlaying = false;
+        let animationId;
+        let globalMaxTasks = 1; // Used to scale the continuous colors dynamically
+
+        // --- DOM Elements ---
+        const fileInput = document.getElementById('fileInput');
+        const uploadSection = document.getElementById('uploadSection');
+        const appContent = document.getElementById('app-content');
+        const canvas = document.getElementById('networkCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        const timeSlider = document.getElementById('timeSlider');
+        const timeVal = document.getElementById('timeVal');
+        const maxTimeLabel = document.getElementById('maxTime');
+        const playBtn = document.getElementById('playBtn');
+        const maxLegend = document.getElementById('maxLegend');
+
+        // --- File Loading Logic ---
+        fileInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            document.getElementById('fileName').innerText = file.name;
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    appData = JSON.parse(event.target.result);
+                    initializeVisualizer();
+                } catch (error) {
+                    alert("Error parsing JSON. Make sure you selected the correct file.");
+                    console.error(error);
+                }
+            };
+            reader.readAsText(file);
+        });
+
+        // --- Initialization ---
+        function initializeVisualizer() {
+            uploadSection.style.display = 'none';
+            appContent.style.display = 'flex';
+
+            timeSlider.max = appData.time_steps - 1;
+            maxTimeLabel.innerText = appData.time_steps - 1;
+            timeStep = 0;
+            timeSlider.value = 0;
+            
+            // 1. Calculate the absolute global maximum task load to scale colors accurately
+            globalMaxTasks = 1; // Reset
+            for (let t = 0; t < appData.graph.length; t++) {
+                for (let i = 0; i < appData.graph[t].length; i++) {
+                    if (appData.graph[t][i] > globalMaxTasks) {
+                        globalMaxTasks = appData.graph[t][i];
+                    }
+                }
+            }
+            
+            // Update the legend with the mathematical maximum found in the dataset
+            maxLegend.innerText = `${globalMaxTasks} Tasks`;
+
+            renderNetwork();
+        }
+
+        // --- Continuous Color Mapping ---
+        function getNodeStyle(tasks) {
+            // Base inactive state
+            if (tasks === 0) return { radius: 3, color: '#333333' };
+
+            // Calculate ratio (0.0 to 1.0) based on the global maximum
+            const ratio = Math.min(tasks / globalMaxTasks, 1.0);
+
+            // Radius scales continuously from 4 to 20
+            const radius = 4 + (ratio * 16);
+
+            // HSL Hue shifts from 240 (Blue) down to 0 (Red)
+            // 240 = Blue, 120 = Green, 60 = Yellow, 0 = Red
+            const hue = (1.0 - ratio) * 240;
+
+            // Lightness shifts from 40% (deep color) to 60% (bright/vibrant)
+            const lightness = 40 + (ratio * 20);
+
+            const color = `hsl(${hue}, 100%, ${lightness}%)`;
+
+            return { radius, color };
+        }
+
+        // --- Rendering Logic ---
+        function renderNetwork() {
+            if (!appData) return;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            const scaleX = canvas.width / appData.grid_x;
+            const scaleY = canvas.height / appData.grid_y;
+
+            const threshold = Math.max(appData.grid_x, appData.grid_y) * 0.1;
+            
+            // Draw Edges
+            ctx.strokeStyle = '#222222';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let i = 0; i < appData.sensors.length; i++) {
+                for (let j = i + 1; j < appData.sensors.length; j++) {
+                    const s1 = appData.sensors[i];
+                    const s2 = appData.sensors[j];
+                    const dist = Math.sqrt(Math.pow(s1.x - s2.x, 2) + Math.pow(s1.y - s2.y, 2));
+                    if (dist < threshold) {
+                        ctx.moveTo(s1.x * scaleX, s1.y * scaleY);
+                        ctx.lineTo(s2.x * scaleX, s2.y * scaleY);
+                    }
+                }
+            }
+            ctx.stroke();
+
+            // Draw Nodes
+            let totalTasks = 0;
+            let activeCount = 0;
+            const currentGraphState = appData.graph[timeStep];
+
+            for (let i = 0; i < appData.sensors.length; i++) {
+                const sensor = appData.sensors[i];
+                const tasks = currentGraphState[i]; 
+                
+                totalTasks += tasks;
+                if (tasks > 0) activeCount++;
+
+                const { radius, color } = getNodeStyle(tasks);
+
+                ctx.beginPath();
+                ctx.arc(sensor.x * scaleX, sensor.y * scaleY, radius, 0, 2 * Math.PI);
+                ctx.fillStyle = color;
+                ctx.fill();
+                
+                // Add continuous glow based on ratio
+                if (tasks > 0) {
+                    const ratio = tasks / globalMaxTasks;
+                    ctx.shadowBlur = ratio * 20; // Glow scales with intensity
+                    ctx.shadowColor = color;
+                    ctx.fill();
+                    ctx.shadowBlur = 0; // Reset
+                }
+            }
+
+            document.getElementById('totalTasks').innerText = `Total Tasks (Network): ${totalTasks}`;
+            document.getElementById('activeSensors').innerText = `Active Sensors: ${activeCount} / ${appData.sensors.length}`;
+        }
+
+        // --- Animation Loop ---
+        function animate() {
+            if (!isPlaying) return;
+            
+            timeStep++;
+            if (timeStep >= appData.time_steps) {
+                timeStep = 0; 
+            }
+            
+            timeSlider.value = timeStep;
+            timeVal.innerText = timeStep;
+            renderNetwork();
+            
+            setTimeout(() => {
+                animationId = requestAnimationFrame(animate);
+            }, 120);
+        }
+
+        // --- Event Listeners ---
+        timeSlider.addEventListener('input', (e) => {
+            timeStep = parseInt(e.target.value);
+            timeVal.innerText = timeStep;
+            renderNetwork();
+        });
+
+        playBtn.addEventListener('click', () => {
+            isPlaying = !isPlaying;
+            if (isPlaying) {
+                playBtn.innerText = "Pause Animation";
+                playBtn.style.backgroundColor = "#dc3545";
+                animate();
+            } else {
+                playBtn.innerText = "Play Animation";
+                playBtn.style.backgroundColor = "#28a745";
+                cancelAnimationFrame(animationId);
+            }
+        });
+    </script>
+</body>
+</html>
